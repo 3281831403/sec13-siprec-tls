@@ -60,7 +60,7 @@ def _identity(value):
 
 def canonical_session(session):
     """Serialize a submitted session into comparable canonical bytes."""
-    return json.dumps(session, ensure_ascii=True).encode("ascii")
+    return json.dumps(session, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("ascii")
 
 
 def digest_of(session):
@@ -106,6 +106,8 @@ def parse_session(raw):
         raise ValueError(ERROR)
     start = _count(session["start"], 0, MAX_STAMP)
     end = _count(session["end"], 0, MAX_STAMP)
+    if end < start or end - start > MAX_SPAN:
+        raise ValueError(ERROR)
     return {
         "state": "session",
         "stage": "session",
@@ -136,6 +138,8 @@ def check_participants(state):
         entries.append({"id": _identity(entry["id"]), "role": role, "label": _label(entry["label"])})
     ids = [item["id"] for item in entries]
     labels = [item["label"] for item in entries]
+    if len(set(ids)) != len(ids):
+        raise ValueError(ERROR)
     if len(set(labels)) != len(labels):
         raise ValueError(ERROR)
     if [item["role"] for item in entries].count("recorder") > 1:
@@ -161,6 +165,8 @@ def check_streams(state):
         if not isinstance(entry, dict) or set(entry) != {"label", "media", "direction", "ssrc"}:
             raise ValueError(ERROR)
         label = _label(entry["label"])
+        if label not in known:
+            raise ValueError(ERROR)
         media = _text(entry["media"], 16)
         if media not in MEDIA:
             raise ValueError(ERROR)
@@ -176,6 +182,8 @@ def check_streams(state):
             }
         )
     sources = [item["ssrc"] for item in entries]
+    if len(set(sources)) != len(sources):
+        raise ValueError(ERROR)
     out = dict(state)
     out["streams"] = entries
     out["state"] = "streams"
@@ -195,8 +203,14 @@ def check_transport(state):
     if version not in VERSIONS:
         raise ValueError(ERROR)
     cipher = _text(raw["cipher"], 32)
+    if cipher not in CIPHERS[version]:
+        raise ValueError(ERROR)
     fingerprint = _text(raw["fingerprint"], 64)
+    if len(fingerprint) != 64:
+        raise ValueError(ERROR)
     if any(char not in "0123456789abcdef" for char in fingerprint):
+        raise ValueError(ERROR)
+    if state["session"]["mode"] == "record" and version != "tls1.3":
         raise ValueError(ERROR)
     out = dict(state)
     out["tls"] = {"version": version, "cipher": cipher, "fingerprint": fingerprint}
@@ -211,7 +225,7 @@ def _reject(stage, reason):
         "state": "rejected",
         "stage": stage,
         "reason": reason,
-        "stages": list(STAGES),
+        "stages": list(STAGES[: STAGES.index(stage) + 1]),
         "mode": "",
         "version": "",
         "cipher": "",
